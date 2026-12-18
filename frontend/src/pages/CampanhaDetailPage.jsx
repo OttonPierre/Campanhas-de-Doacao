@@ -11,7 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { apiRequest } from '../services/api';
+import { apiRequest, isAbortError } from '../services/api';
 import {
   CATEGORIA_LABELS,
   SITUACAO_LABELS,
@@ -38,31 +38,39 @@ export default function CampanhaDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const fetchDetail = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const [campData, progData, muralData] = await Promise.all([
-        apiRequest(`/campanhas/${id}/`, { auth: false }),
-        apiRequest(`/campanhas/${id}/progresso/`, { auth: false }),
-        apiRequest(`/campanhas/${id}/mural/`, { auth: false }),
-      ]);
-      setCampanha(campData);
-      setProgresso(Array.isArray(progData) ? progData : []);
-      setMural(Array.isArray(muralData) ? muralData : []);
-    } catch (err) {
-      if (err.status === 404) {
-        setError('Não encontrado.');
-      } else {
-        setError(err.message || 'Erro ao carregar detalhes da campanha.');
+  const fetchDetail = useCallback(
+    async (signal) => {
+      setLoading(true);
+      setError('');
+      try {
+        const [campData, progData, muralData] = await Promise.all([
+          apiRequest(`/campanhas/${id}/`, { auth: false, signal }),
+          apiRequest(`/campanhas/${id}/progresso/`, { auth: false, signal }),
+          apiRequest(`/campanhas/${id}/mural/`, { auth: false, signal }),
+        ]);
+        setCampanha(campData);
+        setProgresso(Array.isArray(progData) ? progData : []);
+        setMural(Array.isArray(muralData) ? muralData : []);
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (err.status === 404) {
+          setError('Não encontrado.');
+        } else {
+          setError(err.message || 'Erro ao carregar detalhes da campanha.');
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
+    },
+    [id]
+  );
 
   useEffect(() => {
-    fetchDetail();
+    const controller = new AbortController();
+    fetchDetail(controller.signal);
+    return () => controller.abort();
   }, [fetchDetail]);
 
   if (loading) return <LoadingState text="Carregando campanha..." />;
@@ -72,7 +80,7 @@ export default function CampanhaDetailPage() {
       <section className="page-stack">
         <ErrorState
           message={error}
-          onRetry={error === 'Não encontrado.' ? undefined : fetchDetail}
+          onRetry={error === 'Não encontrado.' ? undefined : () => fetchDetail()}
         />
         <div className="center-actions">
           <button type="button" className="btn btn-outline" onClick={() => navigate('/')}>
@@ -86,6 +94,7 @@ export default function CampanhaDetailPage() {
   if (!campanha) return null;
 
   const isAtiva = campanha.situacao === 'ativa';
+  const pontosAtivos = (campanha.pontos || []).filter((p) => p.ativo);
 
   return (
     <section className="page-stack">
@@ -145,7 +154,11 @@ export default function CampanhaDetailPage() {
 
           <div className="detail-cta-row">
             {isAtiva ? (
-              isAuthenticated ? (
+              pontosAtivos.length === 0 ? (
+                <div className="status-notice">
+                  Esta campanha não possui pontos de coleta ativos no momento.
+                </div>
+              ) : isAuthenticated ? (
                 <Link to={`/campanhas/${campanha.id}/doar`} className="btn btn-primary btn-lg">
                   <HeartHandshake size={18} />
                   Quero doar
@@ -185,28 +198,26 @@ export default function CampanhaDetailPage() {
             <h2>Pontos de coleta desta campanha</h2>
           </div>
 
-          {campanha.pontos?.length ? (
+          {pontosAtivos.length > 0 ? (
             <ul className="points-list">
-              {campanha.pontos
-                .filter((p) => p.ativo)
-                .map((ponto) => (
-                  <li key={ponto.id} className="point-item">
-                    <strong>{ponto.nome}</strong>
-                    <a
-                      href={getGoogleMapsUrl(ponto.endereco)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="map-link"
-                    >
-                      {ponto.endereco}
-                      <ExternalLink size={13} />
-                    </a>
-                    <span className="point-hours">
-                      <Clock size={14} />
-                      {ponto.horario}
-                    </span>
-                  </li>
-                ))}
+              {pontosAtivos.map((ponto) => (
+                <li key={ponto.id} className="point-item">
+                  <strong>{ponto.nome}</strong>
+                  <a
+                    href={getGoogleMapsUrl(ponto.endereco)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="map-link"
+                  >
+                    {ponto.endereco}
+                    <ExternalLink size={13} />
+                  </a>
+                  <span className="point-hours">
+                    <Clock size={14} />
+                    {ponto.horario}
+                  </span>
+                </li>
+              ))}
             </ul>
           ) : (
             <p className="muted-note">Nenhum ponto de coleta ativo vinculado.</p>

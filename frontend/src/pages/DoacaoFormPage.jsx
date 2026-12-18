@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Clock,
@@ -8,7 +9,7 @@ import {
   HeartHandshake,
   MapPin,
 } from 'lucide-react';
-import { apiRequest, extractFieldErrors } from '../services/api';
+import { apiRequest, extractFieldErrors, isAbortError } from '../services/api';
 import { formatDate, getGoogleMapsUrl, getTodayISO } from '../utils/formatters';
 import { ErrorState, LoadingState } from '../components/UIStates';
 
@@ -23,6 +24,8 @@ export default function DoacaoFormPage() {
   const [ponto, setPonto] = useState('');
   const [dataPrevista, setDataPrevista] = useState(getTodayISO());
   const [anonima, setAnonima] = useState(false);
+  const [pontoOriginalInativo, setPontoOriginalInativo] = useState(false);
+  const [eraAtrasada, setEraAtrasada] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -31,53 +34,102 @@ export default function DoacaoFormPage() {
   const [generalError, setGeneralError] = useState('');
   const [completedDonation, setCompletedDonation] = useState(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setLoadError('');
-    try {
-      if (isEdit) {
-        const doacao = await apiRequest(`/doacoes/${doacaoId}/`);
-        if (doacao.status !== 'prometida') {
-          setLoadError('Esta doação não pode mais ser editada pois não está com status prometida.');
-          setLoading(false);
-          return;
+  const loadData = useCallback(
+    async (signal) => {
+      setLoading(true);
+      setLoadError('');
+      setPontoOriginalInativo(false);
+      setEraAtrasada(false);
+
+      try {
+        if (isEdit) {
+          const doacao = await apiRequest(`/doacoes/${doacaoId}/`, { signal });
+          if (doacao.status !== 'prometida') {
+            setLoadError('Esta doação não pode mais ser editada pois não está com status prometida.');
+            setLoading(false);
+            return;
+          }
+          const camp = await apiRequest(`/campanhas/${doacao.campanha}/`, {
+            auth: false,
+            signal,
+          });
+          setCampanha(camp);
+          setDescricao(doacao.descricao || '');
+          setQuantidade(String(doacao.quantidade || 1));
+          setAnonima(Boolean(doacao.anonima));
+
+          const hoje = getTodayISO();
+          if (doacao.data_prevista && doacao.data_prevista < hoje) {
+            setEraAtrasada(true);
+            setDataPrevista(hoje <= camp.fim ? hoje : camp.fim);
+          } else {
+            setDataPrevista(doacao.data_prevista || hoje);
+          }
+
+          const pontosAtivos = (camp.pontos || []).filter((p) => p.ativo);
+          const pontoAindaAtivo = pontosAtivos.some((p) => p.id === doacao.ponto);
+          if (pontoAindaAtivo) {
+            setPonto(String(doacao.ponto));
+          } else {
+            setPontoOriginalInativo(true);
+            setPonto(pontosAtivos[0] ? String(pontosAtivos[0].id) : '');
+          }
+        } else {
+          const camp = await apiRequest(`/campanhas/${id}/`, { auth: false, signal });
+          setCampanha(camp);
+          const pontosAtivos = (camp.pontos || []).filter((p) => p.ativo);
+          if (pontosAtivos.length > 0) {
+            setPonto(String(pontosAtivos[0].id));
+          }
         }
-        const camp = await apiRequest(`/campanhas/${doacao.campanha}/`, { auth: false });
-        setCampanha(camp);
-        setDescricao(doacao.descricao || '');
-        setQuantidade(String(doacao.quantidade || 1));
-        setPonto(String(doacao.ponto || ''));
-        setDataPrevista(doacao.data_prevista || getTodayISO());
-        setAnonima(Boolean(doacao.anonima));
-      } else {
-        const camp = await apiRequest(`/campanhas/${id}/`, { auth: false });
-        setCampanha(camp);
-        const pontosAtivos = (camp.pontos || []).filter((p) => p.ativo);
-        if (pontosAtivos.length > 0) {
-          setPonto(String(pontosAtivos[0].id));
+      } catch (err) {
+        if (isAbortError(err)) return;
+        setLoadError(
+          err.status === 404 ? 'Não encontrado.' : err.message || 'Erro ao carregar dados.'
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
         }
       }
-    } catch (err) {
-      setLoadError(err.status === 404 ? 'Não encontrado.' : err.message || 'Erro ao carregar dados.');
-    } finally {
-      setLoading(false);
-    }
-  }, [id, doacaoId, isEdit]);
+    },
+    [id, doacaoId, isEdit]
+  );
 
   useEffect(() => {
-    loadData();
+    const controller = new AbortController();
+    loadData(controller.signal);
+    return () => controller.abort();
   }, [loadData]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFieldErrors({});
     setGeneralError('');
-    setSubmitting(true);
 
+    const clientErrors = {};
+    if (!descricao.trim()) {
+      clientErrors.descricao = 'Descreva o que você vai doar.';
+    }
+    if (!quantidade || Number(quantidade) < 1) {
+      clientErrors.quantidade = 'Informe uma quantidade de pelo menos 1.';
+    }
+    if (!ponto) {
+      clientErrors.ponto = 'Selecione um ponto de coleta.';
+    }
+    if (!dataPrevista) {
+      clientErrors.data_prevista = 'Informe a data prevista para entrega.';
+    }
+    if (Object.keys(clientErrors).length > 0) {
+      setFieldErrors(clientErrors);
+      return;
+    }
+
+    setSubmitting(true);
     try {
       const payload = {
         ponto: Number(ponto),
-        descricao,
+        descricao: descricao.trim(),
         quantidade: Number(quantidade),
         data_prevista: dataPrevista,
         anonima,
@@ -86,13 +138,10 @@ export default function DoacaoFormPage() {
         payload.campanha = Number(id);
       }
 
-      const result = await apiRequest(
-        isEdit ? `/doacoes/${doacaoId}/` : '/doacoes/',
-        {
-          method: isEdit ? 'PATCH' : 'POST',
-          body: payload,
-        }
-      );
+      const result = await apiRequest(isEdit ? `/doacoes/${doacaoId}/` : '/doacoes/', {
+        method: isEdit ? 'PATCH' : 'POST',
+        body: payload,
+      });
       setCompletedDonation(result);
     } catch (err) {
       const parsed = extractFieldErrors(err);
@@ -110,7 +159,7 @@ export default function DoacaoFormPage() {
       <section className="narrow-section">
         <ErrorState
           message={loadError}
-          onRetry={loadError === 'Não encontrado.' ? undefined : loadData}
+          onRetry={loadError === 'Não encontrado.' ? undefined : () => loadData()}
         />
         <div className="center-actions">
           <button
@@ -177,6 +226,7 @@ export default function DoacaoFormPage() {
   }
 
   const pontosDisponiveis = (campanha?.pontos || []).filter((p) => p.ativo);
+  const campanhaAtiva = campanha?.situacao === 'ativa';
 
   return (
     <section className="narrow-section">
@@ -201,97 +251,140 @@ export default function DoacaoFormPage() {
         </div>
       </div>
 
-      <div className="card">
-        <div className="card-header-inline">
-          <HeartHandshake size={20} />
-          <h1>{isEdit ? 'Editar doação' : 'Nova doação'}</h1>
+      {!campanhaAtiva ? (
+        <div className="card">
+          <div className="alert alert-error">
+            {campanha.situacao === 'em_breve'
+              ? `Esta campanha ainda não começou (início em ${formatDate(campanha.inicio)}). Só é possível registrar doações para campanhas ativas.`
+              : `Esta campanha foi encerrada em ${formatDate(campanha.fim)} e não aceita mais alterações ou novas doações.`}
+          </div>
+          <div className="form-actions">
+            <Link to={`/campanhas/${campanha.id}`} className="btn btn-outline">
+              Voltar à campanha
+            </Link>
+          </div>
         </div>
-
-        {generalError && <div className="alert alert-error">{generalError}</div>}
-        {fieldErrors.campanha && <div className="alert alert-error">{fieldErrors.campanha}</div>}
-
-        <form onSubmit={handleSubmit} className="form-stack" noValidate>
-          <div className="field">
-            <label htmlFor="descricao">O que você vai doar?</label>
-            <input
-              id="descricao"
-              type="text"
-              maxLength={200}
-              value={descricao}
-              onChange={(e) => setDescricao(e.target.value)}
-              placeholder="Ex.: 5 kg de arroz e 2 kg de feijão"
-              required
-            />
-            {fieldErrors.descricao && (
-              <span className="field-error">{fieldErrors.descricao}</span>
-            )}
+      ) : (
+        <div className="card">
+          <div className="card-header-inline">
+            <HeartHandshake size={20} />
+            <h1>{isEdit ? 'Editar doação' : 'Nova doação'}</h1>
           </div>
 
-          <div className="form-row-2">
+          {generalError && <div className="alert alert-error">{generalError}</div>}
+          {fieldErrors.campanha && <div className="alert alert-error">{fieldErrors.campanha}</div>}
+          {eraAtrasada && (
+            <div className="alert alert-warning">
+              <AlertTriangle size={16} />
+              <span>
+                A data prevista anterior já passou. Escolha uma nova data entre hoje e{' '}
+                <strong>{formatDate(campanha.fim)}</strong>.
+              </span>
+            </div>
+          )}
+          {pontoOriginalInativo && (
+            <div className="alert alert-warning">
+              <AlertTriangle size={16} />
+              <span>
+                O ponto de coleta escolhido anteriormente foi desativado. Selecione outro ponto
+                ativo para continuar.
+              </span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="form-stack" noValidate>
             <div className="field">
-              <label htmlFor="quantidade">Quantidade ({campanha.unidade})</label>
+              <label htmlFor="descricao">O que você vai doar?</label>
               <input
-                id="quantidade"
-                type="number"
-                min="1"
-                value={quantidade}
-                onChange={(e) => setQuantidade(e.target.value)}
+                id="descricao"
+                type="text"
+                maxLength={200}
+                value={descricao}
+                onChange={(e) => setDescricao(e.target.value)}
+                placeholder="Ex.: 5 kg de arroz e 2 kg de feijão"
                 required
               />
-              {fieldErrors.quantidade && (
-                <span className="field-error">{fieldErrors.quantidade}</span>
+              {fieldErrors.descricao && (
+                <span className="field-error">{fieldErrors.descricao}</span>
               )}
             </div>
 
-            <div className="field">
-              <label htmlFor="data_prevista">Data prevista para entrega</label>
-              <input
-                id="data_prevista"
-                type="date"
-                min={getTodayISO()}
-                max={campanha.fim}
-                value={dataPrevista}
-                onChange={(e) => setDataPrevista(e.target.value)}
-                required
-              />
-              {fieldErrors.data_prevista && (
-                <span className="field-error">{fieldErrors.data_prevista}</span>
-              )}
-            </div>
-          </div>
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="quantidade">Quantidade ({campanha.unidade})</label>
+                <input
+                  id="quantidade"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={quantidade}
+                  onChange={(e) => setQuantidade(e.target.value)}
+                  required
+                />
+                {fieldErrors.quantidade && (
+                  <span className="field-error">{fieldErrors.quantidade}</span>
+                )}
+              </div>
 
-          <div className="field">
-            <label htmlFor="ponto">Ponto de coleta</label>
-            <select
-              id="ponto"
-              value={ponto}
-              onChange={(e) => setPonto(e.target.value)}
-              required
-            >
-              <option value="">Selecione um ponto de coleta</option>
-              {pontosDisponiveis.map((pt) => (
-                <option key={pt.id} value={pt.id}>
-                  {pt.nome} — {pt.horario}
+              <div className="field">
+                <label htmlFor="data_prevista">Data prevista para entrega</label>
+                <input
+                  id="data_prevista"
+                  type="date"
+                  min={getTodayISO()}
+                  max={campanha.fim}
+                  value={dataPrevista}
+                  onChange={(e) => setDataPrevista(e.target.value)}
+                  required
+                />
+                {fieldErrors.data_prevista && (
+                  <span className="field-error">{fieldErrors.data_prevista}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="ponto">Ponto de coleta</label>
+              <select
+                id="ponto"
+                value={ponto}
+                onChange={(e) => setPonto(e.target.value)}
+                disabled={pontosDisponiveis.length === 0}
+                required
+              >
+                <option value="">
+                  {pontosDisponiveis.length === 0
+                    ? 'Nenhum ponto ativo disponível'
+                    : 'Selecione um ponto de coleta'}
                 </option>
-              ))}
-            </select>
-            {fieldErrors.ponto && <span className="field-error">{fieldErrors.ponto}</span>}
-          </div>
+                {pontosDisponiveis.map((pt) => (
+                  <option key={pt.id} value={pt.id}>
+                    {pt.nome} — {pt.horario}
+                  </option>
+                ))}
+              </select>
+              {fieldErrors.ponto && <span className="field-error">{fieldErrors.ponto}</span>}
+            </div>
 
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={anonima}
-              onChange={(e) => setAnonima(e.target.checked)}
-            />
-            <span>Doação anônima (meu nome não aparecerá no mural público)</span>
-          </label>
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={anonima}
+                onChange={(e) => setAnonima(e.target.checked)}
+              />
+              <span>Doação anônima (meu nome não aparecerá no mural público)</span>
+            </label>
 
-          <button type="submit" className="btn btn-primary btn-lg" disabled={submitting}>
-            {submitting ? 'Confirmando...' : 'Confirmar doação'}
-          </button>
-        </form>
-      </div>
+            <button
+              type="submit"
+              className="btn btn-primary btn-lg"
+              disabled={submitting || pontosDisponiveis.length === 0}
+            >
+              {submitting ? 'Confirmando...' : 'Confirmar doação'}
+            </button>
+          </form>
+        </div>
+      )}
     </section>
   );
 }

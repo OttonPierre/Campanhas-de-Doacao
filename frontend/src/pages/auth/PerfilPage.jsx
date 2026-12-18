@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { KeyRound, LogOut, Save, ShieldCheck, User } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { apiRequest, extractFieldErrors } from '../../services/api';
-import { ErrorState, LoadingState } from '../../components/UIStates';
+import { apiRequest, extractFieldErrors, isAbortError } from '../../services/api';
+import { ErrorState, LoadingState, StatusBanner } from '../../components/UIStates';
 
 export default function PerfilPage() {
   const { updateProfile, logout, isAdmin } = useAuth();
@@ -18,29 +18,40 @@ export default function PerfilPage() {
   const [generalError, setGeneralError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  const fetchPerfil = async () => {
+  const fetchPerfil = useCallback(async (signal) => {
     setLoading(true);
     setLoadError('');
     try {
-      const data = await apiRequest('/auth/eu/');
+      const data = await apiRequest('/auth/eu/', { signal });
       setPerfil(data);
       setNome(data.nome || '');
     } catch (err) {
+      if (isAbortError(err)) return;
       setLoadError(err.message || 'Não foi possível carregar o perfil.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchPerfil();
-  }, []);
+    const controller = new AbortController();
+    fetchPerfil(controller.signal);
+    return () => controller.abort();
+  }, [fetchPerfil]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFieldErrors({});
     setGeneralError('');
     setSuccessMsg('');
+
+    if (!nome.trim()) {
+      setFieldErrors({ nome: 'O nome não pode ficar em branco.' });
+      return;
+    }
+
     setSaving(true);
     try {
       const updated = await updateProfile(nome);
@@ -62,7 +73,7 @@ export default function PerfilPage() {
   };
 
   if (loading) return <LoadingState text="Carregando seu perfil..." />;
-  if (loadError) return <ErrorState message={loadError} onRetry={fetchPerfil} />;
+  if (loadError) return <ErrorState message={loadError} onRetry={() => fetchPerfil()} />;
 
   return (
     <section className="narrow-section">
@@ -78,15 +89,16 @@ export default function PerfilPage() {
       </div>
 
       <div className="card">
-        {generalError && <div className="alert alert-error">{generalError}</div>}
-        {successMsg && <div className="alert alert-success">{successMsg}</div>}
+        <StatusBanner type="error" message={generalError} onClose={() => setGeneralError('')} />
+        <StatusBanner type="success" message={successMsg} onClose={() => setSuccessMsg('')} />
 
-        <form onSubmit={handleSubmit} className="form-stack">
+        <form onSubmit={handleSubmit} className="form-stack" noValidate>
           <div className="field">
             <label htmlFor="nome">Nome</label>
             <input
               id="nome"
               type="text"
+              autoComplete="name"
               value={nome}
               onChange={(e) => setNome(e.target.value)}
               required

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { LogIn } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { extractFieldErrors } from '../../services/api';
+import { PasswordInput } from '../../components/UIStates';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -61,6 +62,7 @@ export default function LoginPage() {
             <input
               id="email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="seu@email.com"
@@ -71,12 +73,12 @@ export default function LoginPage() {
 
           <div className="field">
             <label htmlFor="senha">Senha</label>
-            <input
+            <PasswordInput
               id="senha"
-              type="password"
               value={senha}
               onChange={(e) => setSenha(e.target.value)}
               placeholder="Sua senha"
+              autoComplete="current-password"
               required
             />
             {errors.password && <span className="field-error">{errors.password}</span>}

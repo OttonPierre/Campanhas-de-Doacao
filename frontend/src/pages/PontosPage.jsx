@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock, ExternalLink, MapPin } from 'lucide-react';
-import { apiRequest, fetchAllPages } from '../services/api';
+import { fetchAllPages, isAbortError } from '../services/api';
 import {
   CATEGORIA_LABELS,
   getDaysRemainingText,
@@ -19,44 +19,57 @@ export default function PontosPage() {
   const [loadingCampanhas, setLoadingCampanhas] = useState(false);
   const [errorCampanhas, setErrorCampanhas] = useState('');
 
-  const fetchPontos = useCallback(async () => {
+  const fetchPontos = useCallback(async (signal) => {
     setLoading(true);
     setError('');
     try {
-      const lista = await fetchAllPages('/pontos/');
+      const lista = await fetchAllPages('/pontos/', { auth: false, signal });
       setPontos(lista);
-      if (lista.length > 0 && !selectedPonto) {
-        setSelectedPonto(lista[0]);
-      }
+      setSelectedPonto((prev) => {
+        if (prev && lista.some((p) => p.id === prev.id)) return prev;
+        return lista[0] || null;
+      });
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err.message || 'Erro ao carregar pontos de coleta.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    fetchPontos();
+    const controller = new AbortController();
+    fetchPontos(controller.signal);
+    return () => controller.abort();
   }, [fetchPontos]);
 
-  const fetchCampanhasDoPonto = useCallback(async (pontoId) => {
+  const fetchCampanhasDoPonto = useCallback(async (pontoId, signal) => {
     if (!pontoId) return;
     setLoadingCampanhas(true);
     setErrorCampanhas('');
     try {
-      const lista = await fetchAllPages(`/campanhas/?ponto=${pontoId}&situacao=ativa`);
+      const lista = await fetchAllPages(`/campanhas/?ponto=${pontoId}&situacao=ativa`, {
+        auth: false,
+        signal,
+      });
       setCampanhasPonto(lista);
     } catch (err) {
+      if (isAbortError(err)) return;
       setErrorCampanhas(err.message || 'Erro ao carregar campanhas do ponto.');
     } finally {
-      setLoadingCampanhas(false);
+      if (!signal?.aborted) {
+        setLoadingCampanhas(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (selectedPonto?.id) {
-      fetchCampanhasDoPonto(selectedPonto.id);
-    }
+    if (!selectedPonto?.id) return;
+    const controller = new AbortController();
+    fetchCampanhasDoPonto(selectedPonto.id, controller.signal);
+    return () => controller.abort();
   }, [selectedPonto, fetchCampanhasDoPonto]);
 
   return (
@@ -72,7 +85,7 @@ export default function PontosPage() {
       {loading ? (
         <LoadingState text="Carregando pontos de coleta..." />
       ) : error ? (
-        <ErrorState message={error} onRetry={fetchPontos} />
+        <ErrorState message={error} onRetry={() => fetchPontos()} />
       ) : pontos.length === 0 ? (
         <EmptyState
           title="Nenhum ponto de coleta ativo"
@@ -88,6 +101,7 @@ export default function PontosPage() {
                   key={ponto.id}
                   role="button"
                   tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedPonto(ponto)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {

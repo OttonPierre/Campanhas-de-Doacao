@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, KeyRound } from 'lucide-react';
 import { apiRequest, extractFieldErrors } from '../../services/api';
+import { PasswordInput, StatusBanner } from '../../components/UIStates';
 
 export default function AlterarSenhaPage() {
   const [senhaAtual, setSenhaAtual] = useState('');
@@ -18,8 +19,18 @@ export default function AlterarSenhaPage() {
     setGeneralError('');
     setSuccessMsg('');
 
+    const clientErrors = {};
+    if (!senhaAtual) {
+      clientErrors.senha_atual = 'Informe sua senha atual.';
+    }
+    if (!novaSenha) {
+      clientErrors.nova_senha = 'Informe a nova senha.';
+    }
     if (novaSenha !== confirmarSenha) {
-      setErrors({ confirmar_senha: 'A confirmação da senha não confere com a nova senha.' });
+      clientErrors.confirmar_senha = 'A confirmação da senha não confere com a nova senha.';
+    }
+    if (Object.keys(clientErrors).length > 0) {
+      setErrors(clientErrors);
       return;
     }
 
@@ -60,17 +71,17 @@ export default function AlterarSenhaPage() {
           <h1>Alterar senha</h1>
         </div>
 
-        {generalError && <div className="alert alert-error">{generalError}</div>}
-        {successMsg && <div className="alert alert-success">{successMsg}</div>}
+        <StatusBanner type="error" message={generalError} onClose={() => setGeneralError('')} />
+        <StatusBanner type="success" message={successMsg} onClose={() => setSuccessMsg('')} />
 
-        <form onSubmit={handleSubmit} className="form-stack">
+        <form onSubmit={handleSubmit} className="form-stack" noValidate>
           <div className="field">
             <label htmlFor="senha_atual">Senha atual</label>
-            <input
+            <PasswordInput
               id="senha_atual"
-              type="password"
               value={senhaAtual}
               onChange={(e) => setSenhaAtual(e.target.value)}
+              autoComplete="current-password"
               required
             />
             {errors.senha_atual && <span className="field-error">{errors.senha_atual}</span>}
@@ -78,11 +89,12 @@ export default function AlterarSenhaPage() {
 
           <div className="field">
             <label htmlFor="nova_senha">Nova senha</label>
-            <input
+            <PasswordInput
               id="nova_senha"
-              type="password"
               value={novaSenha}
               onChange={(e) => setNovaSenha(e.target.value)}
+              placeholder="Mínimo de 8 caracteres"
+              autoComplete="new-password"
               required
             />
             {errors.nova_senha && <span className="field-error">{errors.nova_senha}</span>}
@@ -90,14 +102,16 @@ export default function AlterarSenhaPage() {
 
           <div className="field">
             <label htmlFor="confirmar_senha">Confirmar nova senha</label>
-            <input
+            <PasswordInput
               id="confirmar_senha"
-              type="password"
               value={confirmarSenha}
               onChange={(e) => setConfirmarSenha(e.target.value)}
+              autoComplete="new-password"
               required
             />
-            {errors.confirmar_senha && <span className="field-error">{errors.confirmar_senha}</span>}
+            {errors.confirmar_senha && (
+              <span className="field-error">{errors.confirmar_senha}</span>
+            )}
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={submitting}>

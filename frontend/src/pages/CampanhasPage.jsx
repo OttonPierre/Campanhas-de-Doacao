@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarClock, Search, SlidersHorizontal } from 'lucide-react';
-import { apiRequest } from '../services/api';
+import { apiRequest, isAbortError } from '../services/api';
 import {
   CATEGORIAS,
   CATEGORIA_LABELS,
@@ -48,34 +48,53 @@ export default function CampanhasPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const fetchCampanhas = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams();
-      params.set('situacao', situacao);
-      params.set('ordering', ordering);
-      params.set('page', String(page));
-      if (categoria) params.set('categoria', categoria);
-      if (search.trim()) params.set('search', search.trim());
+  const fetchCampanhas = useCallback(
+    async (signal) => {
+      setLoading(true);
+      setError('');
+      try {
+        const params = new URLSearchParams();
+        params.set('situacao', situacao);
+        params.set('ordering', ordering);
+        params.set('page', String(page));
+        if (categoria) params.set('categoria', categoria);
+        if (search.trim()) params.set('search', search.trim());
 
-      const res = await apiRequest(`/campanhas/?${params.toString()}`, { auth: false });
-      setData(res || { count: 0, results: [] });
-    } catch (err) {
-      setError(err.message || 'Erro ao carregar campanhas.');
-    } finally {
-      setLoading(false);
-    }
-  }, [situacao, categoria, ordering, search, page]);
+        const res = await apiRequest(`/campanhas/?${params.toString()}`, {
+          auth: false,
+          signal,
+        });
+        setData(res || { count: 0, results: [] });
+      } catch (err) {
+        if (isAbortError(err)) return;
+        setError(err.message || 'Erro ao carregar campanhas.');
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [situacao, categoria, ordering, search, page]
+  );
 
   useEffect(() => {
-    fetchCampanhas();
+    const controller = new AbortController();
+    fetchCampanhas(controller.signal);
+    return () => controller.abort();
   }, [fetchCampanhas]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     setPage(1);
     setSearch(searchInput);
+  };
+
+  const handleSearchChange = (value) => {
+    setSearchInput(value);
+    if (value === '' && search !== '') {
+      setPage(1);
+      setSearch('');
+    }
   };
 
   const handleTabChange = (tab) => {
@@ -124,7 +143,7 @@ export default function CampanhasPage() {
               <input
                 type="search"
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Buscar campanha..."
                 aria-label="Buscar campanha"
               />
@@ -172,7 +191,7 @@ export default function CampanhasPage() {
       {loading ? (
         <LoadingState text="Buscando campanhas..." />
       ) : error ? (
-        <ErrorState message={error} onRetry={fetchCampanhas} />
+        <ErrorState message={error} onRetry={() => fetchCampanhas()} />
       ) : data.results.length === 0 ? (
         <EmptyState
           title={EMPTY_TAB_MSG[situacao].title}

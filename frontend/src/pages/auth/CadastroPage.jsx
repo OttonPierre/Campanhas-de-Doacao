@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { UserPlus } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { extractFieldErrors } from '../../services/api';
+import { PasswordInput } from '../../components/UIStates';
 
 export default function CadastroPage() {
   const { register } = useAuth();
@@ -52,6 +53,7 @@ export default function CadastroPage() {
             <input
               id="nome"
               type="text"
+              autoComplete="name"
               value={nome}
               onChange={(e) => setNome(e.target.value)}
               placeholder="Ex.: Maria Silva"
@@ -65,6 +67,7 @@ export default function CadastroPage() {
             <input
               id="email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="seu@email.com"
@@ -75,12 +78,12 @@ export default function CadastroPage() {
 
           <div className="field">
             <label htmlFor="senha">Senha</label>
-            <input
+            <PasswordInput
               id="senha"
-              type="password"
               value={senha}
               onChange={(e) => setSenha(e.target.value)}
               placeholder="Mínimo de 8 caracteres"
+              autoComplete="new-password"
               required
             />
             {errors.senha && <span className="field-error">{errors.senha}</span>}
