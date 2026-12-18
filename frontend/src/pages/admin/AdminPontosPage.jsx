@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Edit3, MapPin, Plus, Power, Save, Trash2, X } from 'lucide-react';
-import { apiRequest, extractFieldErrors } from '../../services/api';
-import { EmptyState, ErrorState, LoadingState, Pagination } from '../../components/UIStates';
+import { apiRequest, extractFieldErrors, isAbortError } from '../../services/api';
+import {
+  ConfirmModal,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  Pagination,
+  StatusBanner,
+} from '../../components/UIStates';
 
 export default function AdminPontosPage() {
   const [data, setData] = useState({ count: 0, results: [] });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [feedback, setFeedback] = useState({ type: 'success', message: '' });
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -19,22 +26,38 @@ export default function AdminPontosPage() {
   const [fieldErrors, setFieldErrors] = useState({});
   const [formGeneralError, setFormGeneralError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState(null);
 
-  const fetchPontos = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await apiRequest(`/pontos/?page=${page}`);
-      setData(res || { count: 0, results: [] });
-    } catch (err) {
-      setError(err.message || 'Erro ao carregar pontos de coleta.');
-    } finally {
-      setLoading(false);
-    }
-  }, [page]);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const fetchPontos = useCallback(
+    async (signal) => {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await apiRequest(`/pontos/?page=${page}`, { signal });
+        setData(res || { count: 0, results: [] });
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (err.status === 404 && page > 1) {
+          setPage((p) => Math.max(1, p - 1));
+          return;
+        }
+        setError(err.message || 'Erro ao carregar pontos de coleta.');
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [page]
+  );
 
   useEffect(() => {
-    fetchPontos();
+    const controller = new AbortController();
+    fetchPontos(controller.signal);
+    return () => controller.abort();
   }, [fetchPontos]);
 
   const openCreate = () => {
@@ -68,9 +91,20 @@ export default function AdminPontosPage() {
     try {
       await apiRequest(editingId ? `/pontos/${editingId}/` : '/pontos/', {
         method: editingId ? 'PATCH' : 'POST',
-        body: { nome, endereco, horario, ativo },
+        body: {
+          nome: nome.trim(),
+          endereco: endereco.trim(),
+          horario: horario.trim(),
+          ativo,
+        },
       });
       setFormOpen(false);
+      setFeedback({
+        type: 'success',
+        message: editingId
+          ? 'Ponto de coleta atualizado com sucesso.'
+          : 'Ponto de coleta cadastrado com sucesso.',
+      });
       await fetchPontos();
     } catch (err) {
       const parsed = extractFieldErrors(err);
@@ -82,26 +116,53 @@ export default function AdminPontosPage() {
   };
 
   const toggleAtivo = async (ponto) => {
-    setActionError('');
+    setFeedback({ type: 'success', message: '' });
+    setBusyId(ponto.id);
     try {
       await apiRequest(`/pontos/${ponto.id}/`, {
         method: 'PATCH',
         body: { ativo: !ponto.ativo },
       });
+      setFeedback({
+        type: 'success',
+        message: `Ponto "${ponto.nome}" ${ponto.ativo ? 'desativado' : 'ativado'} com sucesso.`,
+      });
       await fetchPontos();
     } catch (err) {
-      setActionError(err.message || 'Erro ao alterar status do ponto.');
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Erro ao alterar status do ponto.',
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const handleDelete = async (ponto) => {
-    if (!window.confirm(`Deseja excluir o ponto "${ponto.nome}"?`)) return;
-    setActionError('');
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setFeedback({ type: 'success', message: '' });
+    setDeleting(true);
     try {
-      await apiRequest(`/pontos/${ponto.id}/`, { method: 'DELETE' });
-      await fetchPontos();
+      await apiRequest(`/pontos/${deleteTarget.id}/`, { method: 'DELETE' });
+      const removedName = deleteTarget.nome;
+      setDeleteTarget(null);
+      setFeedback({
+        type: 'success',
+        message: `Ponto "${removedName}" excluído com sucesso.`,
+      });
+      if (data.results.length === 1 && page > 1) {
+        setPage((p) => p - 1);
+      } else {
+        await fetchPontos();
+      }
     } catch (err) {
-      setActionError(err.message || 'Não foi possível excluir o ponto.');
+      setDeleteTarget(null);
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Não foi possível excluir o ponto.',
+      });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -201,12 +262,16 @@ export default function AdminPontosPage() {
         </div>
       )}
 
-      {actionError && <div className="alert alert-error">{actionError}</div>}
+      <StatusBanner
+        type={feedback.type}
+        message={feedback.message}
+        onClose={() => setFeedback({ type: 'success', message: '' })}
+      />
 
       {loading ? (
         <LoadingState text="Carregando pontos..." />
       ) : error ? (
-        <ErrorState message={error} onRetry={fetchPontos} />
+        <ErrorState message={error} onRetry={() => fetchPontos()} />
       ) : data.results.length === 0 ? (
         <EmptyState
           title="Nenhum ponto cadastrado"
@@ -234,6 +299,7 @@ export default function AdminPontosPage() {
                   <button
                     type="button"
                     className="btn btn-outline btn-sm"
+                    disabled={busyId === pt.id}
                     onClick={() => openEdit(pt)}
                   >
                     <Edit3 size={15} />
@@ -242,15 +308,21 @@ export default function AdminPontosPage() {
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
+                    disabled={busyId === pt.id}
                     onClick={() => toggleAtivo(pt)}
                   >
                     <Power size={15} />
-                    {pt.ativo ? 'Desativar' : 'Ativar'}
+                    {busyId === pt.id
+                      ? 'Atualizando...'
+                      : pt.ativo
+                        ? 'Desativar'
+                        : 'Ativar'}
                   </button>
                   <button
                     type="button"
                     className="btn btn-danger-outline btn-sm"
-                    onClick={() => handleDelete(pt)}
+                    disabled={busyId === pt.id}
+                    onClick={() => setDeleteTarget(pt)}
                   >
                     <Trash2 size={15} />
                     Excluir
@@ -263,6 +335,21 @@ export default function AdminPontosPage() {
           <Pagination count={data.count} page={page} onPageChange={setPage} />
         </>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Excluir ponto de coleta"
+        message={
+          deleteTarget
+            ? `Deseja excluir o ponto "${deleteTarget.nome}"? Se já houver doações vinculadas, será necessário desativá-lo em vez de excluir.`
+            : ''
+        }
+        confirmLabel="Sim, excluir"
+        danger
+        loading={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </section>
   );
 }

@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2 } from 'lucide-react';
-import { apiRequest, extractFieldErrors, fetchAllPages } from '../../services/api';
+import {
+  apiRequest,
+  extractFieldErrors,
+  fetchAllPages,
+  isAbortError,
+} from '../../services/api';
 import { CATEGORIAS } from '../../utils/formatters';
-import { ErrorState, LoadingState } from '../../components/UIStates';
+import { ConfirmModal, ErrorState, LoadingState } from '../../components/UIStates';
 
 export default function AdminCampanhaFormPage() {
   const { id } = useParams();
@@ -27,38 +32,59 @@ export default function AdminCampanhaFormPage() {
   const [loadError, setLoadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [generalError, setGeneralError] = useState('');
 
-  const loadInitial = useCallback(async () => {
-    setLoading(true);
-    setLoadError('');
-    try {
-      const listaPontos = await fetchAllPages('/pontos/');
-      setPontosDisponiveis(listaPontos);
-
-      if (isEdit) {
-        const camp = await apiRequest(`/campanhas/${id}/`);
-        setCampanhaAtual(camp);
-        setTitulo(camp.titulo || '');
-        setDescricao(camp.descricao || '');
-        setCategoria(camp.categoria || 'alimentos');
-        setUnidade(camp.unidade || '');
-        setMeta(String(camp.meta || 1));
-        setInicio(camp.inicio || '');
-        setFim(camp.fim || '');
-        setImagemPreview(camp.imagem || '');
-        setPontosSelecionados((camp.pontos || []).map((p) => p.id));
-      }
-    } catch (err) {
-      setLoadError(err.status === 404 ? 'Não encontrado.' : err.message || 'Erro ao carregar dados.');
-    } finally {
-      setLoading(false);
-    }
-  }, [id, isEdit]);
+  const objectUrlRef = useRef(null);
 
   useEffect(() => {
-    loadInitial();
+    return () => {
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+    };
+  }, []);
+
+  const loadInitial = useCallback(
+    async (signal) => {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const listaPontos = await fetchAllPages('/pontos/', { signal });
+        setPontosDisponiveis(listaPontos);
+
+        if (isEdit) {
+          const camp = await apiRequest(`/campanhas/${id}/`, { signal });
+          setCampanhaAtual(camp);
+          setTitulo(camp.titulo || '');
+          setDescricao(camp.descricao || '');
+          setCategoria(camp.categoria || 'alimentos');
+          setUnidade(camp.unidade || '');
+          setMeta(String(camp.meta || 1));
+          setInicio(camp.inicio || '');
+          setFim(camp.fim || '');
+          setImagemPreview(camp.imagem || '');
+          setPontosSelecionados((camp.pontos || []).map((p) => p.id));
+        }
+      } catch (err) {
+        if (isAbortError(err)) return;
+        setLoadError(
+          err.status === 404 ? 'Não encontrado.' : err.message || 'Erro ao carregar dados.'
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [id, isEdit]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadInitial(controller.signal);
+    return () => controller.abort();
   }, [loadInitial]);
 
   const togglePonto = (pontoId) => {
@@ -70,8 +96,13 @@ export default function AdminCampanhaFormPage() {
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
     if (file) {
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+      const nextUrl = URL.createObjectURL(file);
+      objectUrlRef.current = nextUrl;
       setImagemFile(file);
-      setImagemPreview(URL.createObjectURL(file));
+      setImagemPreview(nextUrl);
     }
   };
 
@@ -79,14 +110,26 @@ export default function AdminCampanhaFormPage() {
     e.preventDefault();
     setFieldErrors({});
     setGeneralError('');
-    setSubmitting(true);
 
+    const clientErrors = {};
+    if (pontosSelecionados.length === 0) {
+      clientErrors.pontos = 'Selecione pelo menos um ponto de coleta.';
+    }
+    if (!isEdit && !imagemFile) {
+      clientErrors.imagem = 'Envie uma imagem para a campanha.';
+    }
+    if (Object.keys(clientErrors).length > 0) {
+      setFieldErrors(clientErrors);
+      return;
+    }
+
+    setSubmitting(true);
     try {
       const formData = new FormData();
-      formData.append('titulo', titulo);
-      formData.append('descricao', descricao);
+      formData.append('titulo', titulo.trim());
+      formData.append('descricao', descricao.trim());
       formData.append('categoria', categoria);
-      formData.append('unidade', unidade);
+      formData.append('unidade', unidade.trim());
       formData.append('meta', meta);
       formData.append('inicio', inicio);
       formData.append('fim', fim);
@@ -112,14 +155,14 @@ export default function AdminCampanhaFormPage() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!window.confirm('Tem certeza que deseja excluir esta campanha?')) return;
+  const confirmDelete = async () => {
     setGeneralError('');
     setDeleting(true);
     try {
       await apiRequest(`/campanhas/${id}/`, { method: 'DELETE' });
       navigate('/admin/campanhas');
     } catch (err) {
+      setConfirmDeleteOpen(false);
       setGeneralError(err.message || 'Não foi possível excluir esta campanha.');
     } finally {
       setDeleting(false);
@@ -132,7 +175,7 @@ export default function AdminCampanhaFormPage() {
       <section className="narrow-section">
         <ErrorState
           message={loadError}
-          onRetry={loadError === 'Não encontrado.' ? undefined : loadInitial}
+          onRetry={loadError === 'Não encontrado.' ? undefined : () => loadInitial()}
         />
         <div className="center-actions">
           <Link to="/admin/campanhas" className="btn btn-outline">
@@ -143,8 +186,12 @@ export default function AdminCampanhaFormPage() {
     );
   }
 
-  const temMovimento =
-    campanhaAtual && (campanhaAtual.arrecadado > 0 || campanhaAtual.prometido > 0);
+  const temDoacoes = Boolean(
+    campanhaAtual &&
+      (campanhaAtual.total_doacoes > 0 ||
+        campanhaAtual.arrecadado > 0 ||
+        campanhaAtual.prometido > 0)
+  );
 
   return (
     <section className="narrow-section">
@@ -227,6 +274,7 @@ export default function AdminCampanhaFormPage() {
                 id="meta"
                 type="number"
                 min="1"
+                step="1"
                 value={meta}
                 onChange={(e) => setMeta(e.target.value)}
                 required
@@ -253,6 +301,7 @@ export default function AdminCampanhaFormPage() {
               <input
                 id="fim"
                 type="date"
+                min={inicio || undefined}
                 value={fim}
                 onChange={(e) => setFim(e.target.value)}
                 required
@@ -262,7 +311,7 @@ export default function AdminCampanhaFormPage() {
           </div>
 
           <div className="field">
-            <label htmlFor="imagem">Imagem da campanha</label>
+            <label htmlFor="imagem">Imagem da campanha (até 5 MB)</label>
             <input
               id="imagem"
               type="file"
@@ -306,20 +355,37 @@ export default function AdminCampanhaFormPage() {
               {submitting ? 'Salvando...' : 'Salvar'}
             </button>
 
-            {isEdit && !temMovimento && (
+            {isEdit && !temDoacoes && (
               <button
                 type="button"
                 className="btn btn-danger-outline"
                 disabled={deleting}
-                onClick={handleDelete}
+                onClick={() => setConfirmDeleteOpen(true)}
               >
                 <Trash2 size={16} />
-                {deleting ? 'Excluindo...' : 'Excluir'}
+                Excluir
               </button>
             )}
           </div>
+
+          {isEdit && temDoacoes && (
+            <p className="muted-note">
+              Campanhas que já possuem doações registradas não podem ser excluídas.
+            </p>
+          )}
         </form>
       </div>
+
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        title="Excluir campanha"
+        message={`Tem certeza que deseja excluir a campanha "${titulo}"? Essa ação não pode ser desfeita.`}
+        confirmLabel="Sim, excluir"
+        danger
+        loading={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
     </section>
   );
 }
