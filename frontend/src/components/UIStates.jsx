@@ -1,9 +1,21 @@
-import { AlertCircle, ChevronLeft, ChevronRight, Inbox, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Inbox,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { formatDate } from '../utils/formatters';
 
 export function LoadingState({ text = 'Carregando dados...' }) {
   return (
-    <div className="state-box" role="status">
+    <div className="state-box" role="status" aria-live="polite">
       <div className="spinner" />
       <p>{text}</p>
     </div>
@@ -36,12 +48,134 @@ export function EmptyState({ title, description, action = null }) {
   );
 }
 
+export function StatusBanner({ type = 'success', message, onClose }) {
+  if (!message) return null;
+  const isError = type === 'error';
+  return (
+    <div
+      className={`alert ${isError ? 'alert-error' : 'alert-success'} alert-dismissible`}
+      role={isError ? 'alert' : 'status'}
+    >
+      <span className="alert-content">
+        {isError ? <AlertCircle size={17} /> : <CheckCircle2 size={17} />}
+        <span>{message}</span>
+      </span>
+      {onClose && (
+        <button
+          type="button"
+          className="alert-close"
+          onClick={onClose}
+          aria-label="Fechar aviso"
+        >
+          <X size={16} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ConfirmModal({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirmar',
+  cancelLabel = 'Voltar',
+  danger = false,
+  loading = false,
+  onConfirm,
+  onCancel,
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const handleKey = (e) => {
+      if (e.key === 'Escape' && !loading) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [open, loading, onCancel]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-modal-title"
+      onClick={() => !loading && onCancel()}
+    >
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <span className={`modal-icon ${danger ? 'modal-icon-danger' : ''}`}>
+            <AlertTriangle size={20} />
+          </span>
+          <h3 id="confirm-modal-title">{title}</h3>
+        </div>
+        {message && <p className="modal-message">{message}</p>}
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={loading}
+            onClick={onCancel}
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
+            disabled={loading}
+            onClick={onConfirm}
+          >
+            {loading ? 'Processando...' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PasswordInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+  autoComplete,
+  required = false,
+}) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="password-input-wrap">
+      <input
+        id={id}
+        type={visible ? 'text' : 'password'}
+        value={value}
+        onChange={onChange}
+        placeholder={placeholder}
+        autoComplete={autoComplete}
+        required={required}
+      />
+      <button
+        type="button"
+        className="password-toggle"
+        onClick={() => setVisible((prev) => !prev)}
+        aria-label={visible ? 'Ocultar senha' : 'Mostrar senha'}
+      >
+        {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+      </button>
+    </div>
+  );
+}
+
 export function Pagination({ count, page, pageSize = 10, onPageChange }) {
   const totalPages = Math.max(1, Math.ceil((count || 0) / pageSize));
   if (!count || totalPages <= 1) return null;
 
   return (
-    <div className="pagination">
+    <nav className="pagination" aria-label="Paginação">
       <button
         type="button"
         className="btn btn-outline btn-sm"
@@ -63,20 +197,28 @@ export function Pagination({ count, page, pageSize = 10, onPageChange }) {
         Próxima
         <ChevronRight size={16} />
       </button>
-    </div>
+    </nav>
   );
 }
 
 export function ProgressBar({ arrecadado = 0, prometido = 0, meta = 1, unidade = '' }) {
   const safeMeta = Math.max(1, Number(meta) || 1);
+  const rawPct = Math.round((arrecadado / safeMeta) * 100);
   const recPct = Math.min(100, (arrecadado / safeMeta) * 100);
   const promPct = Math.min(Math.max(0, 100 - recPct), (prometido / safeMeta) * 100);
 
   return (
     <div className="progress-block">
-      <div className="progress-track" aria-label="Progresso da meta">
+      <div
+        className="progress-track"
+        role="progressbar"
+        aria-label="Progresso da meta"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.min(100, rawPct)}
+      >
         <div
-          className="progress-fill-received"
+          className={`progress-fill-received ${arrecadado >= safeMeta ? 'goal-complete' : ''}`}
           style={{ width: `${recPct}%` }}
           title={`Arrecadado: ${arrecadado} ${unidade}`}
         />
@@ -112,10 +254,10 @@ export function ProgressChart({ data = [], meta = 1, unidade = '' }) {
   }
 
   const width = 640;
-  const height = 220;
-  const padLeft = 48;
-  const padRight = 20;
-  const padTop = 20;
+  const height = 230;
+  const padLeft = 50;
+  const padRight = 22;
+  const padTop = 24;
   const padBottom = 38;
   const chartW = width - padLeft - padRight;
   const chartH = height - padTop - padBottom;
@@ -126,34 +268,61 @@ export function ProgressChart({ data = [], meta = 1, unidade = '' }) {
     1
   );
 
-  const barWidth = Math.min(38, Math.max(10, chartW / Math.max(data.length * 1.8, 1)));
+  const barWidth = Math.min(36, Math.max(10, chartW / Math.max(data.length * 1.9, 1)));
   const stepX = data.length > 1 ? chartW / (data.length - 1) : chartW / 2;
 
+  const xPos = (idx) => (data.length === 1 ? padLeft + chartW / 2 : padLeft + idx * stepX);
   const yPos = (val) => padTop + chartH - (val / maxAcumulado) * chartH;
   const metaY = yPos(meta);
+  const baseY = padTop + chartH;
 
   const linePoints = data
-    .map((d, idx) => {
-      const x = data.length === 1 ? padLeft + chartW / 2 : padLeft + idx * stepX;
-      return `${x},${yPos(d.acumulado)}`;
-    })
+    .map((d, idx) => `${xPos(idx)},${yPos(d.acumulado)}`)
     .join(' ');
+
+  const areaPath =
+    data.length > 1
+      ? `M ${xPos(0)},${baseY} ${data
+          .map((d, idx) => `L ${xPos(idx)},${yPos(d.acumulado)}`)
+          .join(' ')} L ${xPos(data.length - 1)},${baseY} Z`
+      : '';
 
   return (
     <div className="chart-wrap">
-      <svg viewBox={`0 0 ${width} ${height}`} className="progress-svg" role="img" aria-label="Gráfico de arrecadação por dia">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="progress-svg"
+        role="img"
+        aria-label="Gráfico de arrecadação por dia"
+      >
+        <defs>
+          <linearGradient id="progressAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#0f766e" stopOpacity="0.18" />
+            <stop offset="100%" stopColor="#0f766e" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
         {[0, 0.5, 1].map((frac) => {
           const val = Math.round(maxAcumulado * frac);
           const y = yPos(val);
           return (
             <g key={frac}>
-              <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="#e2e8e4" strokeDasharray="3 3" />
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="#e2e8e4"
+                strokeDasharray="3 3"
+              />
               <text x={padLeft - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#52665f">
                 {val}
               </text>
             </g>
           );
         })}
+
+        {areaPath && <path d={areaPath} fill="url(#progressAreaGrad)" />}
 
         <line
           x1={padLeft}
@@ -164,14 +333,21 @@ export function ProgressChart({ data = [], meta = 1, unidade = '' }) {
           strokeWidth="1.5"
           strokeDasharray="6 4"
         />
-        <text x={width - padRight} y={metaY - 6} textAnchor="end" fontSize="11" fill="#b45309" fontWeight="600">
+        <text
+          x={width - padRight}
+          y={Math.max(14, metaY - 6)}
+          textAnchor="end"
+          fontSize="11"
+          fill="#b45309"
+          fontWeight="600"
+        >
           Meta ({meta} {unidade})
         </text>
 
         {data.map((d, idx) => {
-          const cx = data.length === 1 ? padLeft + chartW / 2 : padLeft + idx * stepX;
+          const cx = xPos(idx);
           const barY = yPos(d.quantidade);
-          const barH = padTop + chartH - barY;
+          const barH = baseY - barY;
           return (
             <g key={d.data}>
               <rect
@@ -205,10 +381,18 @@ export function ProgressChart({ data = [], meta = 1, unidade = '' }) {
         )}
 
         {data.map((d, idx) => {
-          const cx = data.length === 1 ? padLeft + chartW / 2 : padLeft + idx * stepX;
+          const cx = xPos(idx);
           const cy = yPos(d.acumulado);
           return (
-            <circle key={`pt-${d.data}`} cx={cx} cy={cy} r="4.5" fill="#0f766e" stroke="#ffffff" strokeWidth="2">
+            <circle
+              key={`pt-${d.data}`}
+              cx={cx}
+              cy={cy}
+              r="4.5"
+              fill="#0f766e"
+              stroke="#ffffff"
+              strokeWidth="2"
+            >
               <title>{`${formatDate(d.data)} — Acumulado: ${d.acumulado} ${unidade} (+${d.quantidade} no dia)`}</title>
             </circle>
           );

@@ -12,6 +12,10 @@ export class ApiError extends Error {
   }
 }
 
+export function isAbortError(error) {
+  return Boolean(error && error.name === 'AbortError');
+}
+
 export function getTokens() {
   return {
     access: localStorage.getItem(ACCESS_KEY),
@@ -29,16 +33,27 @@ export function clearTokens() {
   localStorage.removeItem(REFRESH_KEY);
 }
 
+function stringifyErrorValue(val) {
+  if (Array.isArray(val)) {
+    return val.map(stringifyErrorValue).filter(Boolean).join(' ');
+  }
+  if (val && typeof val === 'object') {
+    return Object.values(val).map(stringifyErrorValue).filter(Boolean).join(' ');
+  }
+  return val == null ? '' : String(val);
+}
+
 export function extractFieldErrors(error) {
   if (!error || !error.data || typeof error.data !== 'object') {
-    return { general: error?.message || 'Ocorreu um erro inesperado.' };
+    return { fields: {}, general: error?.message || 'Ocorreu um erro inesperado.' };
   }
 
   const fields = {};
   let general = '';
 
   for (const [key, val] of Object.entries(error.data)) {
-    const msg = Array.isArray(val) ? val.join(' ') : String(val);
+    const msg = stringifyErrorValue(val);
+    if (!msg) continue;
     if (key === 'detail' || key === 'non_field_errors') {
       general = general ? `${general} ${msg}` : msg;
     } else {
@@ -67,7 +82,7 @@ async function refreshAccessToken() {
     })
       .then(async (res) => {
         if (!res.ok) return null;
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         if (data?.access) {
           setTokens(data.access, null);
           return data.access;
@@ -84,7 +99,7 @@ async function refreshAccessToken() {
 }
 
 export async function apiRequest(path, options = {}, retryOn401 = true) {
-  const { method = 'GET', body = null, headers = {}, auth = true } = options;
+  const { method = 'GET', body = null, headers = {}, auth = true, signal } = options;
   const url = path.startsWith('http') ? path : `${API_URL}${path.startsWith('/') ? '' : '/'}${path}`;
 
   const reqHeaders = { ...headers };
@@ -106,8 +121,12 @@ export async function apiRequest(path, options = {}, retryOn401 = true) {
       method,
       headers: reqHeaders,
       body: body === null ? undefined : isFormData ? body : JSON.stringify(body),
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) {
+      throw err;
+    }
     throw new ApiError('Não foi possível conectar ao servidor. Verifique sua conexão.', 0);
   }
 
@@ -148,11 +167,11 @@ export async function apiRequest(path, options = {}, retryOn401 = true) {
   return data;
 }
 
-export async function fetchAllPages(path) {
+export async function fetchAllPages(path, options = {}) {
   let nextPath = path;
   const all = [];
   while (nextPath) {
-    const data = await apiRequest(nextPath);
+    const data = await apiRequest(nextPath, options);
     if (Array.isArray(data)) {
       return data;
     }

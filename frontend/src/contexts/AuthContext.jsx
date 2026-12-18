@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiRequest, clearTokens, getTokens, setTokens } from '../services/api';
 
 const AuthContext = createContext(null);
@@ -18,8 +18,10 @@ export function AuthProvider({ children }) {
       const me = await apiRequest('/auth/eu/');
       setUser(me);
       return me;
-    } catch {
-      clearTokens();
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        clearTokens();
+      }
       setUser(null);
       return null;
     } finally {
@@ -62,7 +64,7 @@ export function AuthProvider({ children }) {
         {
           method: 'POST',
           auth: false,
-          body: { nome, email, senha },
+          body: { nome: nome.trim(), email: email.trim().toLowerCase(), senha },
         },
         false
       );
@@ -74,7 +76,7 @@ export function AuthProvider({ children }) {
   const updateProfile = useCallback(async (nome) => {
     const updated = await apiRequest('/auth/eu/', {
       method: 'PATCH',
-      body: { nome },
+      body: { nome: nome.trim() },
     });
     setUser(updated);
     return updated;
@@ -85,23 +87,22 @@ export function AuthProvider({ children }) {
     setUser(null);
   }, []);
 
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        loading,
-        isAuthenticated: Boolean(user),
-        isAdmin: Boolean(user?.is_staff),
-        login,
-        register,
-        updateProfile,
-        logout,
-        reloadUser: loadUser,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({
+      user,
+      loading,
+      isAuthenticated: Boolean(user),
+      isAdmin: Boolean(user?.is_staff),
+      login,
+      register,
+      updateProfile,
+      logout,
+      reloadUser: loadUser,
+    }),
+    [user, loading, login, register, updateProfile, logout, loadUser]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
