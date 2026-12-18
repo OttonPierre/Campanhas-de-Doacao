@@ -5,7 +5,10 @@ from .models import Campanha, Doacao
 
 class CampanhaFilter(django_filters.FilterSet):
     categoria = django_filters.ChoiceFilter(choices=Campanha.CATEGORIA_CHOICES)
-    situacao = django_filters.CharFilter(field_name='situacao', lookup_expr='exact')
+    situacao = django_filters.ChoiceFilter(
+        field_name='situacao',
+        choices=Campanha.SITUACAO_CHOICES,
+    )
     ponto = django_filters.NumberFilter(method='filter_ponto')
 
     class Meta:
@@ -13,7 +16,7 @@ class CampanhaFilter(django_filters.FilterSet):
         fields = ['categoria', 'situacao', 'ponto']
 
     def filter_ponto(self, queryset, name, value):
-        return queryset.filter(pontos__id=value)
+        return queryset.filter(pontos__id=value).distinct()
 
 
 class DoacaoFilter(django_filters.FilterSet):
