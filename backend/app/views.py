@@ -1,21 +1,10 @@
 from collections import defaultdict
 
-from django.db.models import (
-    BooleanField,
-    Case,
-    CharField,
-    Count,
-    F,
-    FloatField,
-    IntegerField,
-    Q,
-    Sum,
-    Value,
-    When,
-)
-from django.db.models.functions import Cast, Coalesce, Round, TruncDate
+from django.db import transaction
+from django.db.models import Count, IntegerField, ProtectedError, Q, Sum
+from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -33,9 +22,12 @@ from .serializers import (
     CampanhaWriteSerializer,
     DoacaoSerializer,
     DoacaoUpdateSerializer,
+    MuralItemSerializer,
     PerfilSerializer,
     PontoColetaSerializer,
+    ProgressoDiaSerializer,
     ReceberDoacaoSerializer,
+    ResumoDoadorSerializer,
 )
 
 
@@ -102,7 +94,18 @@ class PontoColetaViewSet(viewsets.ModelViewSet):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        self.perform_destroy(instance)
+        try:
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {
+                    'detail': (
+                        'Não é possível excluir um ponto de coleta vinculado a doações. '
+                        'Desative-o em vez de excluir.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -115,42 +118,7 @@ class CampanhaViewSet(viewsets.ModelViewSet):
     ordering = ['fim', 'id']
 
     def get_queryset(self):
-        hoje = timezone.localdate()
-        return (
-            Campanha.objects.prefetch_related('pontos')
-            .annotate(
-                arrecadado=Coalesce(
-                    Sum(
-                        'doacoes__quantidade_recebida',
-                        filter=Q(doacoes__status='recebida'),
-                    ),
-                    0,
-                    output_field=IntegerField(),
-                ),
-                prometido=Coalesce(
-                    Sum(
-                        'doacoes__quantidade',
-                        filter=Q(doacoes__status='prometida'),
-                    ),
-                    0,
-                    output_field=IntegerField(),
-                ),
-            )
-            .annotate(
-                percentual=Round(
-                    Cast(F('arrecadado'), FloatField())
-                    * 100.0
-                    / Cast(F('meta'), FloatField()),
-                    1,
-                ),
-                situacao=Case(
-                    When(inicio__gt=hoje, then=Value('em_breve')),
-                    When(fim__lt=hoje, then=Value('encerrada')),
-                    default=Value('ativa'),
-                    output_field=CharField(),
-                ),
-            )
-        )
+        return Campanha.objects.com_metricas().prefetch_related('pontos')
 
     def get_serializer_class(self):
         if self.action in ['create', 'update', 'partial_update']:
@@ -164,15 +132,21 @@ class CampanhaViewSet(viewsets.ModelViewSet):
                 {'detail': 'Não é possível excluir uma campanha que já possui doações.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        self.perform_destroy(instance)
+        try:
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {'detail': 'Não é possível excluir uma campanha que já possui doações.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @extend_schema(responses={200: dict})
+    @extend_schema(responses={200: MuralItemSerializer(many=True)})
     @action(detail=True, methods=['get'], permission_classes=[AllowAny])
     def mural(self, request, pk=None):
         campanha = self.get_object()
         doacoes = (
-            campanha.doacoes.filter(status='recebida')
+            campanha.doacoes.filter(status=Doacao.Status.RECEBIDA)
             .select_related('doador')
             .order_by('-recebida_em', '-id')[:20]
         )
@@ -192,13 +166,17 @@ class CampanhaViewSet(viewsets.ModelViewSet):
             })
         return Response(itens)
 
-    @extend_schema(responses={200: dict})
+    @extend_schema(responses={200: ProgressoDiaSerializer(many=True)})
     @action(detail=True, methods=['get'], permission_classes=[AllowAny])
     def progresso(self, request, pk=None):
         campanha = self.get_object()
+        tz = timezone.get_current_timezone()
         por_dia = (
-            campanha.doacoes.filter(status='recebida', recebida_em__isnull=False)
-            .annotate(dia=TruncDate('recebida_em'))
+            campanha.doacoes.filter(
+                status=Doacao.Status.RECEBIDA,
+                recebida_em__isnull=False,
+            )
+            .annotate(dia=TruncDate('recebida_em', tzinfo=tz))
             .values('dia')
             .annotate(quantidade=Coalesce(Sum('quantidade_recebida'), 0))
             .order_by('dia')
@@ -224,7 +202,12 @@ class DoacaoViewSet(
     viewsets.GenericViewSet,
 ):
     filterset_class = DoacaoFilter
-    search_fields = ['doador__first_name', 'doador__username', 'doador__email']
+    search_fields = [
+        'doador__first_name',
+        'doador__last_name',
+        'doador__username',
+        'doador__email',
+    ]
     ordering_fields = ['data_prevista', 'recebida_em', 'atrasada', 'id']
     ordering = ['-atrasada', 'data_prevista', '-id']
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
@@ -232,14 +215,7 @@ class DoacaoViewSet(
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return Doacao.objects.none()
-        hoje = timezone.localdate()
-        qs = Doacao.objects.select_related('doador', 'campanha', 'ponto').annotate(
-            atrasada=Case(
-                When(status='prometida', data_prevista__lt=hoje, then=Value(True)),
-                default=Value(False),
-                output_field=BooleanField(),
-            )
-        )
+        qs = Doacao.objects.com_atrasada().select_related('doador', 'campanha', 'ponto')
         if self.request.user and self.request.user.is_staff:
             return qs
         return qs.filter(doador=self.request.user)
@@ -259,11 +235,11 @@ class DoacaoViewSet(
         return DoacaoSerializer
 
     def perform_create(self, serializer):
-        serializer.save(doador=self.request.user, status='prometida')
+        serializer.save(doador=self.request.user, status=Doacao.Status.PROMETIDA)
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
-        if instance.status != 'prometida':
+        if instance.status != Doacao.Status.PROMETIDA:
             return Response(
                 {'detail': 'Só é possível editar doações com status prometida.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -273,19 +249,20 @@ class DoacaoViewSet(
     @extend_schema(request=ReceberDoacaoSerializer, responses={200: DoacaoSerializer})
     @action(detail=True, methods=['post'])
     def receber(self, request, pk=None):
-        doacao = self.get_object()
-        if doacao.status != 'prometida':
-            return Response(
-                {'detail': 'Apenas doações prometidas podem ser confirmadas como recebidas.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        serializer = ReceberDoacaoSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            doacao = self.get_object()
+            if doacao.status != Doacao.Status.PROMETIDA:
+                return Response(
+                    {'detail': 'Apenas doações prometidas podem ser confirmadas como recebidas.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            serializer = ReceberDoacaoSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        doacao.status = 'recebida'
-        doacao.quantidade_recebida = serializer.validated_data['quantidade_recebida']
-        doacao.recebida_em = timezone.now()
-        doacao.save(update_fields=['status', 'quantidade_recebida', 'recebida_em'])
+            doacao.status = Doacao.Status.RECEBIDA
+            doacao.quantidade_recebida = serializer.validated_data['quantidade_recebida']
+            doacao.recebida_em = timezone.now()
+            doacao.save(update_fields=['status', 'quantidade_recebida', 'recebida_em'])
 
         refreshed = self.get_queryset().get(pk=doacao.pk)
         return Response(DoacaoSerializer(refreshed, context={'request': request}).data)
@@ -293,46 +270,43 @@ class DoacaoViewSet(
     @extend_schema(request=None, responses={200: DoacaoSerializer})
     @action(detail=True, methods=['post'])
     def cancelar(self, request, pk=None):
-        doacao = self.get_object()
-        if doacao.status != 'prometida':
-            return Response(
-                {'detail': 'Apenas doações prometidas podem ser canceladas.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        doacao.status = 'cancelada'
-        doacao.save(update_fields=['status'])
+        with transaction.atomic():
+            doacao = self.get_object()
+            if doacao.status != Doacao.Status.PROMETIDA:
+                return Response(
+                    {'detail': 'Apenas doações prometidas podem ser canceladas.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            doacao.status = Doacao.Status.CANCELADA
+            doacao.save(update_fields=['status'])
 
         refreshed = self.get_queryset().get(pk=doacao.pk)
         return Response(DoacaoSerializer(refreshed, context={'request': request}).data)
 
-    @extend_schema(
-        parameters=[
-            OpenApiParameter(name='incluir_prometidas', type=bool, required=False)
-        ],
-        responses={200: dict},
-    )
+    @extend_schema(responses={200: ResumoDoadorSerializer})
     @action(detail=False, methods=['get'])
     def resumo(self, request):
-        minhas = Doacao.objects.filter(doador=request.user).exclude(status='cancelada')
+        minhas = Doacao.objects.filter(doador=request.user).exclude(
+            status=Doacao.Status.CANCELADA
+        )
         campanhas_apoiadas = minhas.values('campanha_id').distinct().count()
 
         agregados = minhas.values('campanha__categoria').annotate(
             recebido=Coalesce(
-                Sum('quantidade_recebida', filter=Q(status='recebida')),
+                Sum('quantidade_recebida', filter=Q(status=Doacao.Status.RECEBIDA)),
                 0,
                 output_field=IntegerField(),
             ),
             prometido=Coalesce(
-                Sum('quantidade', filter=Q(status='prometida')),
+                Sum('quantidade', filter=Q(status=Doacao.Status.PROMETIDA)),
                 0,
                 output_field=IntegerField(),
             ),
-            doacoes_recebidas=Count('id', filter=Q(status='recebida')),
-            doacoes_prometidas=Count('id', filter=Q(status='prometida')),
+            doacoes_recebidas=Count('id', filter=Q(status=Doacao.Status.RECEBIDA)),
+            doacoes_prometidas=Count('id', filter=Q(status=Doacao.Status.PROMETIDA)),
             campanhas=Count('campanha_id', distinct=True),
         )
 
-        labels = dict(Campanha.CATEGORIA_CHOICES)
         mapa = defaultdict(lambda: {
             'recebido': 0,
             'prometido': 0,
@@ -353,10 +327,15 @@ class DoacaoViewSet(
         por_categoria = []
         total_recebido = 0
         total_prometido = 0
+        total_recebidas_count = 0
+        total_prometidas_count = 0
+
         for codigo, label in Campanha.CATEGORIA_CHOICES:
             dados = mapa[codigo]
             total_recebido += dados['recebido']
             total_prometido += dados['prometido']
+            total_recebidas_count += dados['doacoes_recebidas']
+            total_prometidas_count += dados['doacoes_prometidas']
             if dados['recebido'] or dados['prometido']:
                 por_categoria.append({
                     'categoria': codigo,
@@ -369,9 +348,9 @@ class DoacaoViewSet(
 
         return Response({
             'campanhas_apoiadas': campanhas_apoiadas,
-            'total_doacoes': minhas.count(),
-            'total_recebidas': minhas.filter(status='recebida').count(),
-            'total_prometidas': minhas.filter(status='prometida').count(),
+            'total_doacoes': total_recebidas_count + total_prometidas_count,
+            'total_recebidas': total_recebidas_count,
+            'total_prometidas': total_prometidas_count,
             'quantidade_recebida_total': total_recebido,
             'quantidade_prometida_total': total_prometido,
             'por_categoria': por_categoria,
